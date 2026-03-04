@@ -1,0 +1,82 @@
+# ============================================================
+# Visualization macro for beamline event display
+# ============================================================
+# You are in an interactive Geant4 session. Commands:
+#   /run/beamOn 1       fire 1 event
+#   /run/beamOn 10      fire 10 events (all trajectories accumulate)
+#   /vis/viewer/flush   refresh the view
+#   /vis/scene/endOfEventAction refresh   show only latest event
+#   /vis/scene/endOfEventAction accumulate   overlay all events
+# ============================================================
+
+# --- Open a viewer ---
+/vis/open OGL 1200x800-0+0
+
+# --- Draw geometry ---
+/vis/drawVolume
+
+# --- Viewing angle (side view of beamline) ---
+/vis/viewer/set/viewpointThetaPhi 60 30 deg
+/vis/viewer/set/targetPoint 0 0 0.5 m
+/vis/viewer/zoom 1.5
+
+# --- Trajectory drawing ---
+/vis/scene/add/trajectories smooth
+/vis/modeling/trajectories/create/drawByParticleID BeamlineTrajectories
+/vis/modeling/trajectories/BeamlineTrajectories/set proton    red
+/vis/modeling/trajectories/BeamlineTrajectories/set pi+       blue
+/vis/modeling/trajectories/BeamlineTrajectories/set pi-       cyan
+/vis/modeling/trajectories/BeamlineTrajectories/set pi0       darkblue
+/vis/modeling/trajectories/BeamlineTrajectories/set kaon+     green
+/vis/modeling/trajectories/BeamlineTrajectories/set kaon-     magenta
+/vis/modeling/trajectories/BeamlineTrajectories/set mu+       orange
+/vis/modeling/trajectories/BeamlineTrajectories/set mu-       brown
+/vis/modeling/trajectories/BeamlineTrajectories/set e+        yellow
+/vis/modeling/trajectories/BeamlineTrajectories/set e-        magenta
+/vis/modeling/trajectories/BeamlineTrajectories/set gamma     grey
+/vis/modeling/trajectories/BeamlineTrajectories/set neutron   white
+/vis/modeling/trajectories/BeamlineTrajectories/default/setDrawStepPts true
+/vis/modeling/trajectories/BeamlineTrajectories/default/setStepPtsSize 1
+
+# --- Step points and hits ---
+/vis/scene/add/hits
+
+# --- Accumulate: keep ALL event trajectories visible ---
+/vis/scene/endOfEventAction accumulate
+
+# --- Axes and scale ---
+/vis/scene/add/axes 0 0 0 10 cm
+
+# --- Background ---
+/vis/viewer/set/background white
+
+# --- Auto-refresh ---
+/vis/viewer/set/autoRefresh true
+
+# --- Particle-ID / colour legend (top-left corner) ---
+/vis/set/textColour red
+/vis/scene/add/text2D -0.95  0.9  14 ! ! proton  - red
+/vis/set/textColour blue
+/vis/scene/add/text2D -0.95  0.85 14 ! ! pi+     - blue
+/vis/set/textColour cyan
+/vis/scene/add/text2D -0.95  0.8  14 ! ! pi-     - cyan
+/vis/set/textColour ! ! 0 0 0.55
+/vis/scene/add/text2D -0.95  0.75 14 ! ! pi0     - dark blue
+/vis/set/textColour green
+/vis/scene/add/text2D -0.95  0.7  14 ! ! K+      - green
+/vis/set/textColour magenta
+/vis/scene/add/text2D -0.95  0.65 14 ! ! K-/e+   - magenta
+/vis/set/textColour ! ! 1 0.5 0
+/vis/scene/add/text2D -0.95  0.6  14 ! ! mu+     - orange
+/vis/set/textColour ! ! 0.55 0.27 0.07
+/vis/scene/add/text2D -0.95  0.55 14 ! ! mu-     - brown
+/vis/set/textColour ! ! 0.8 0.8 0
+/vis/scene/add/text2D -0.95  0.5  14 ! ! e+      - yellow
+/vis/set/textColour grey
+/vis/scene/add/text2D -0.95  0.45 14 ! ! gamma   - grey
+/vis/set/textColour ! ! 0.3 0.3 0.3
+/vis/scene/add/text2D -0.95  0.4  14 ! ! neutron - dark grey
+/vis/set/textColour black
+/vis/scene/add/text2D -0.95  0.32 12 ! ! (e- also magenta)
+
+# --- Initial events are fired by the program using the n_events argument ---

@@ -1,0 +1,9 @@
+build/
+*.csv
+*.png
+*.o
+*.d
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
