@@ -3,14 +3,22 @@
 Neutrino flux on a circular detector at a given off-axis angle and distance.
 
 Usage:
-    python3 plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> [n_protons]
+    python3 plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> <det_mass_ton> [n_protons]
 
 Example:
-    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 0 100 50
-    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100 50 5000
+    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 0 100 50 1.0
+    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100 50 0.5 10000000
 
-Places a circular detector of radius <det_radius_cm> centered at off-axis angle
-<angle_mrad> at distance <distance_m> from the target. Computes flux in nu/cm^2/proton.
+Places a circular detector of radius <det_radius_cm> and mass <det_mass_ton> (tons)
+centered at off-axis angle <angle_mrad> at distance <distance_m> from the target.
+
+Produces two figures:
+  1. Flux figure: nu/cm^2/proton, angular distribution, flux vs angle, summary
+  2. Interaction figure: CC interaction rate per proton in the detector
+
+Cross-sections used (linear DIS approximation, most accurate above ~1 GeV):
+  nu CC:      sigma = 0.67e-38 * E_GeV cm^2/nucleon
+  anti-nu CC: sigma = 0.34e-38 * E_GeV cm^2/nucleon
 
 Exploits azimuthal symmetry: each neutrino is weighted by the fraction of the
 azimuthal circle where it would land inside the detector.
@@ -81,11 +89,11 @@ def azimuthal_weight(r_hit, R_det, r_det):
 
 
 def main():
-    if len(sys.argv) < 5:
-        print("Usage: plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> [n_protons]")
-        print("\nPlaces a circular detector of radius <det_radius_cm> at off-axis")
-        print("angle <angle_mrad> at distance <distance_m> from target.")
-        print("Computes neutrino flux [nu/cm^2/proton] using azimuthal symmetry.")
+    if len(sys.argv) < 6:
+        print("Usage: plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> <det_mass_ton> [n_protons]")
+        print("\nPlaces a circular detector of radius <det_radius_cm> and mass <det_mass_ton> (tons)")
+        print("at off-axis angle <angle_mrad> at distance <distance_m> from target.")
+        print("Computes neutrino flux [nu/cm^2/proton] and CC interaction rate.")
         print("If n_protons is omitted, estimated from max(event_id)+1 in the CSV.")
         sys.exit(1)
 
@@ -93,6 +101,7 @@ def main():
     angle_mrad = float(sys.argv[2])
     distance_m = float(sys.argv[3])
     det_radius_cm = float(sys.argv[4])
+    det_mass_ton = float(sys.argv[5])
 
     if not os.path.isfile(csv_file):
         print(f"File not found: {csv_file}")
@@ -104,8 +113,8 @@ def main():
         sys.exit(1)
 
     # n_protons
-    if len(sys.argv) >= 6:
-        n_protons = int(sys.argv[5])
+    if len(sys.argv) >= 7:
+        n_protons = int(sys.argv[6])
         print(f"Loaded {len(df)} neutrinos, n_protons = {n_protons} (from CLI)")
     else:
         n_protons = df['event'].max() + 1
@@ -163,9 +172,6 @@ def main():
     total_flux = N_eff / (n_protons * det_area_cm2) if det_area_cm2 > 0 else 0.0
 
     # Angular range the detector covers
-    theta_min_det = np.degrees(np.arctan((R_det_cm - det_radius_cm) / distance_cm)) * 1000 / np.degrees(1)  # mrad
-    theta_max_det = np.degrees(np.arctan((R_det_cm + det_radius_cm) / distance_cm)) * 1000 / np.degrees(1)
-    # Simpler:
     theta_min_det_mrad = np.arctan(max(0, R_det_cm - det_radius_cm) / distance_cm) * 1000
     theta_max_det_mrad = np.arctan((R_det_cm + det_radius_cm) / distance_cm) * 1000
 
@@ -332,7 +338,175 @@ def main():
     out_name = f'{basename}_det{angle_mrad}mrad_d{distance_m}m_r{det_radius_cm}cm.png'
     fig.savefig(out_name, dpi=150, bbox_inches='tight')
     plt.close(fig)
-    print(f"\nFigure saved: {out_name}")
+    print(f"\nFlux figure saved: {out_name}")
+
+    # ================================================================
+    # ---- INTERACTION FIGURE ----
+    # CC cross-sections (linear DIS approx, most accurate above ~1 GeV):
+    #   nu CC:      sigma = 0.67e-38 * E_GeV  cm^2/nucleon
+    #   anti-nu CC: sigma = 0.34e-38 * E_GeV  cm^2/nucleon
+    # N_nucleons = mass_ton * 1e6 g / (1.6726e-24 g) = mass_ton * 5.978e29
+    # ================================================================
+    N_nucleons = det_mass_ton * 5.978e29
+
+    # CC cross-section for each neutrino (cm^2/nucleon)
+    sigma_nu = 0.67e-38    # per GeV per nucleon
+    sigma_anu = 0.34e-38   # per GeV per nucleon
+
+    fwd_E_GeV = fwd['KE_MeV'].values / 1000.0
+    fwd_pdg = fwd['pdg'].values
+    is_anti = fwd_pdg < 0
+    sigma_per_nucleon = np.where(is_anti, sigma_anu, sigma_nu) * fwd_E_GeV  # cm^2/nucleon
+
+    # Interaction weight per neutrino = azimuthal_weight / (N_protons * det_area) * sigma * N_nucleons
+    # = (weight / (N_protons * A)) * sigma * N_nuc
+    # That is: flux_contribution * sigma * N_nucleons
+    int_weight = weights * sigma_per_nucleon * N_nucleons / (n_protons * det_area_cm2) if det_area_cm2 > 0 else np.zeros_like(weights)
+    int_weight[~valid] = 0.0
+
+    total_interactions = int_weight.sum()
+
+    print(f"\nInteraction rate:")
+    print(f"  Detector mass   : {det_mass_ton} ton ({N_nucleons:.3e} nucleons)")
+    print(f"  CC interactions : {total_interactions:.4e} per proton")
+
+    fig2, axes2 = plt.subplots(2, 2, figsize=(14, 11))
+    fig2.suptitle(
+        f'CC Interactions: {det_mass_ton} ton det, {det_radius_cm} cm, {angle_mrad} mrad, {distance_m} m\n'
+        f'{basename}',
+        fontsize=13, y=0.98)
+
+    # ---- Top-left: Interaction energy spectrum by flavor ----
+    ax = axes2[0][0]
+    has_int = total_interactions > 0
+    if has_int:
+        int_energies = fwd.loc[int_weight > 0, 'KE_MeV'].values
+        emax_int = int_energies.max() * 1.1 if len(int_energies) > 0 else 500
+        ebins_int = np.linspace(0, max(emax_int, 50), 50)
+        bin_width_int = ebins_int[1] - ebins_int[0]
+
+        for flav in flavors:
+            mask = (fwd_pdg == flav) & (int_weight > 0)
+            if mask.sum() == 0:
+                continue
+            energies_f = fwd['KE_MeV'].values[mask]
+            w_f = int_weight[mask] / bin_width_int
+            n_int_f = int_weight[mask].sum()
+            label = NU_LABELS.get(flav, f'PDG {flav}')
+            color = NU_COLORS.get(flav, 'gray')
+            ax.hist(energies_f, bins=ebins_int, weights=w_f,
+                    histtype='step', linewidth=2.0, color=color,
+                    label=f'{label} ({n_int_f:.2e})')
+        ax.legend(fontsize=9)
+        ax.set_yscale('log')
+    else:
+        ax.text(0.5, 0.5, 'No interactions', ha='center', va='center',
+                transform=ax.transAxes, fontsize=12)
+    ax.set_xlabel('Neutrino Energy [MeV]')
+    ax.set_ylabel('CC interactions / MeV / proton')
+    ax.set_title('CC Interaction Spectrum')
+
+    # ---- Top-right: Cumulative interactions vs energy ----
+    ax = axes2[0][1]
+    if has_int:
+        for flav in flavors:
+            mask = (fwd_pdg == flav) & (int_weight > 0)
+            if mask.sum() == 0:
+                continue
+            e_f = fwd['KE_MeV'].values[mask]
+            w_f = int_weight[mask]
+            idx = np.argsort(e_f)
+            cum = np.cumsum(w_f[idx])
+            label = NU_LABELS.get(flav, f'PDG {flav}')
+            color = NU_COLORS.get(flav, 'gray')
+            ax.plot(e_f[idx], cum, color=color, linewidth=2, label=label)
+        # All flavors
+        all_mask = int_weight > 0
+        e_all = fwd['KE_MeV'].values[all_mask]
+        w_all = int_weight[all_mask]
+        idx_all = np.argsort(e_all)
+        ax.plot(e_all[idx_all], np.cumsum(w_all[idx_all]), 'k-', linewidth=2.5, label='Total')
+        ax.legend(fontsize=9)
+    ax.set_xlabel('Neutrino Energy [MeV]')
+    ax.set_ylabel('Cumulative CC interactions / proton')
+    ax.set_title('Cumulative Interactions vs Energy')
+    ax.grid(True, alpha=0.3)
+
+    # ---- Bottom-left: Interaction rate vs detector center angle ----
+    ax = axes2[1][0]
+    scan_int_total = np.zeros_like(angle_scan_mrad)
+    scan_int_by_flav = {}
+    for flav in flavors:
+        scan_int_by_flav[flav] = np.zeros_like(angle_scan_mrad)
+
+    for i, a_mrad in enumerate(angle_scan_mrad):
+        a_rad = a_mrad / 1000.0
+        R_scan = distance_cm * np.tan(a_rad)
+        w = azimuthal_weight(r_hit, R_scan, det_radius_cm)
+        w[~valid] = 0.0
+        iw = w * sigma_per_nucleon * N_nucleons / (n_protons * det_area_cm2) if det_area_cm2 > 0 else np.zeros_like(w)
+        scan_int_total[i] = iw.sum()
+        for flav in flavors:
+            mask_f = (fwd_pdg == flav)
+            scan_int_by_flav[flav][i] = iw[mask_f].sum()
+
+    ax.plot(angle_scan_mrad, scan_int_total, 'b-', linewidth=2, label='all flavors')
+    for flav in flavors:
+        label = NU_LABELS.get(flav, f'PDG {flav}')
+        color = NU_COLORS.get(flav, 'gray')
+        ax.plot(angle_scan_mrad, scan_int_by_flav[flav], color=color,
+                linewidth=1.2, linestyle='--', label=label)
+    ax.axvline(angle_mrad, color='red', linestyle=':', linewidth=1.5)
+    ax.set_xlabel('Detector center angle [mrad]')
+    ax.set_ylabel('CC interactions / proton')
+    ax.set_title(f'Interactions vs Off-Axis Angle ({det_mass_ton} ton, r={det_radius_cm} cm, d={distance_m} m)')
+    ax.set_yscale('log')
+    ax.legend(fontsize=8)
+    ax.grid(True, alpha=0.3)
+
+    # ---- Bottom-right: Interaction summary table ----
+    ax = axes2[1][1]
+    ax.axis('off')
+    lines2 = []
+    lines2.append(f'File: {os.path.basename(csv_file)}')
+    lines2.append(f'Protons on target  : {n_protons}')
+    lines2.append(f'Total neutrinos    : {len(df)}')
+    lines2.append('')
+    lines2.append(f'Detector:')
+    lines2.append(f'  Off-axis angle   : {angle_mrad} mrad')
+    lines2.append(f'  Distance         : {distance_m} m')
+    lines2.append(f'  Radius           : {det_radius_cm} cm')
+    lines2.append(f'  Mass             : {det_mass_ton} ton')
+    lines2.append(f'  N_nucleons       : {N_nucleons:.3e}')
+    lines2.append('')
+    lines2.append(f'Cross-sections (CC, linear approx):')
+    lines2.append(f'  nu:   0.67e-38 * E_GeV  cm^2/nucleon')
+    lines2.append(f'  anti: 0.34e-38 * E_GeV  cm^2/nucleon')
+    lines2.append('')
+    lines2.append(f'Flux              : {total_flux:.4e} nu/cm^2/proton')
+    lines2.append(f'CC interactions   : {total_interactions:.4e} / proton')
+    lines2.append('')
+    for flav in flavors:
+        mask = (fwd_pdg == flav)
+        n_int_f = int_weight[mask].sum()
+        label = NU_LABELS.get(flav, f'PDG {flav}')
+        w_mask = mask & (int_weight > 0)
+        if w_mask.sum() > 0:
+            mean_E = np.average(fwd['KE_MeV'].values[w_mask], weights=int_weight[w_mask])
+        else:
+            mean_E = 0
+        lines2.append(f'{label:>12s}: {n_int_f:.3e} int/p  <E>={mean_E:.0f} MeV')
+
+    text2 = '\n'.join(lines2)
+    ax.text(0.05, 0.95, text2, transform=ax.transAxes, fontsize=9.5,
+            verticalalignment='top', fontfamily='monospace')
+    ax.set_title('Interaction Summary')
+
+    plt.tight_layout(rect=[0, 0, 1, 0.93])
+    out_name2 = f'{basename}_det{angle_mrad}mrad_d{distance_m}m_r{det_radius_cm}cm_int{det_mass_ton}ton.png'
+    fig2.savefig(out_name2, dpi=150, bbox_inches='tight')
+    plt.close(fig2)
+    print(f"Interaction figure saved: {out_name2}")
 
 
 if __name__ == '__main__':
