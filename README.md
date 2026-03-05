@@ -149,38 +149,39 @@ Auto-detects which offset CSV files exist in the current directory.
 | `beamline_*_target.png` | Target-exit particle spectra (energy by species, angular distribution) |
 | `beamline_neutrino_flux_*.png` | Neutrino production overview (energy spectrum, angular distribution, flavor breakdown) |
 
-### plot_neutrino_at_angle.py — Neutrino flux at a given angle and distance
+### plot_neutrino_at_angle.py — Neutrino flux on a circular detector at a given off-axis angle
 
 ```
-python3 plot_neutrino_at_angle.py <neutrino_csv> <max_angle_mrad> <distance_m> [n_protons]
+python3 plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> [n_protons]
 ```
 
 | Arg | Required | Description |
 |-----|----------|-------------|
 | neutrino_csv | yes | The neutrino CSV file from the simulation |
-| max_angle_mrad | yes | Cone half-angle in milliradians |
-| distance_m | yes | Distance from target in meters |
-| n_protons | no | Actual number of protons simulated. If omitted, estimated from `max(event_id) + 1` in the CSV |
+| angle_mrad | yes | Off-axis angle of the detector center in milliradians |
+| distance_m | yes | Distance from target to detector plane in meters |
+| det_radius_cm | yes | Radius of the circular detector in cm |
+| n_protons | no | Actual number of protons simulated. Usually not needed — if omitted, estimated automatically from `max(event_id) + 1` in the CSV, which is accurate for runs with >10k events |
 
 ```bash
-# Neutrinos within 50 mrad cone at 100 m
-python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100
+# On-axis detector, 100 m away, 50 cm radius
+python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 0 100 50
 
-# Same but at 1 km, specifying exact proton count
-python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 1000 100000
+# 50 mrad off-axis, 100 m, 50 cm radius, specifying proton count
+python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100 50 10000000
 
-# Wide angle (200 mrad) at 500 m
-python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 200 500
+# 200 mrad off-axis, 500 m, 1 m radius detector
+python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 200 500 100
 ```
 
-**Output:** `{basename}_angle{theta}mrad_d{dist}m.png`
+**Output:** `{basename}_det{angle}mrad_d{dist}m_r{radius}cm.png`
 
 4-panel figure:
 1. Energy spectrum by flavor in flux units (nu/cm²/MeV/proton)
-2. Angular distribution of all neutrinos with the cone cut highlighted
-3. Cumulative flux vs cone half-angle at the specified distance
-4. Summary table (total flux, flux by flavor, mean energy)
+2. Angular distribution of all neutrinos with the detector angular range highlighted
+3. Flux vs off-axis angle (scanning the detector center angle at fixed radius and distance)
+4. Summary table (detector geometry, effective counts, flux by flavor, weighted mean energy)
 
-**Flux calculation:** Phi = N_selected / (N_protons × pi × (d × tan(theta_max))²) in units of nu/cm²/proton
+**Flux calculation:** Places the detector center at transverse distance R = d × tan(angle) from the beam axis. Uses azimuthal symmetry to weight each neutrino by the fraction of the azimuthal circle where it would land inside the detector (law of cosines). Flux = N_eff / (N_protons × pi × r_det²) in units of nu/cm²/proton.
 
-The distance parameter is purely post-processing — no re-simulation needed. You can analyze the same CSV at any distance.
+All parameters are purely post-processing — no re-simulation needed. You can analyze the same CSV at any angle, distance, or detector size.

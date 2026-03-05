@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """
-Neutrino flux at a given angle and distance.
+Neutrino flux on a circular detector at a given off-axis angle and distance.
 
 Usage:
-    python3 plot_neutrino_at_angle.py <neutrino_csv> <max_angle_mrad> <distance_m> [n_protons]
+    python3 plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> [n_protons]
 
 Example:
-    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100
-    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100 10000
+    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 0 100 50
+    python3 plot_neutrino_at_angle.py beamline_E2.5GeV_Be_L10cm_neutrinos.csv 50 100 50 5000
 
-Computes nu/cm^2/proton within a cone of half-angle <max_angle_mrad> at <distance_m>.
-If n_protons is not given, it is estimated from max(event_id)+1 in the CSV.
-Plots energy spectrum in nu/cm^2/MeV/proton, angular distribution, cumulative flux.
+Places a circular detector of radius <det_radius_cm> centered at off-axis angle
+<angle_mrad> at distance <distance_m> from the target. Computes flux in nu/cm^2/proton.
+
+Exploits azimuthal symmetry: each neutrino is weighted by the fraction of the
+azimuthal circle where it would land inside the detector.
 """
 
 import sys
@@ -34,17 +36,63 @@ NU_COLORS = {
 }
 
 
+def azimuthal_weight(r_hit, R_det, r_det):
+    """
+    Fraction of the azimuthal circle at radius r_hit that falls inside
+    a circular detector of radius r_det centered at radius R_det from axis.
+
+    Uses law of cosines: for a neutrino at (r_hit, phi) and detector center
+    at (R_det, 0), the distance is sqrt(r_hit^2 + R_det^2 - 2*r_hit*R_det*cos(phi)).
+    The neutrino hits if this distance <= r_det.
+    """
+    r_hit = np.asarray(r_hit, dtype=float)
+    weights = np.zeros_like(r_hit)
+
+    # Edge case: both on axis
+    both_zero = (r_hit == 0) & (R_det == 0)
+    weights[both_zero] = 1.0  # detector covers the axis point
+
+    if R_det == 0:
+        # Detector centered on axis: neutrino hits if r_hit < r_det
+        on_axis = ~both_zero
+        weights[on_axis & (r_hit < r_det)] = 1.0
+        return weights
+
+    # Neutrino on axis: hits if R_det < r_det
+    nu_on_axis = (r_hit == 0) & ~both_zero
+    weights[nu_on_axis] = 1.0 if R_det < r_det else 0.0
+
+    # General case
+    general = (r_hit > 0) & (R_det > 0)
+    rh = r_hit[general]
+    if len(rh) == 0:
+        return weights
+
+    cos_alpha = (rh**2 + R_det**2 - r_det**2) / (2 * rh * R_det)
+
+    w = np.zeros_like(rh)
+    w[cos_alpha <= -1] = 1.0             # fully inside
+    w[cos_alpha >= 1] = 0.0              # fully outside
+    between = (cos_alpha > -1) & (cos_alpha < 1)
+    w[between] = np.arccos(cos_alpha[between]) / np.pi
+
+    weights[general] = w
+    return weights
+
+
 def main():
-    if len(sys.argv) < 4:
-        print("Usage: plot_neutrino_at_angle.py <neutrino_csv> <max_angle_mrad> <distance_m> [n_protons]")
-        print("\nComputes neutrino flux [nu/cm^2/proton] within a cone of")
-        print("half-angle <max_angle_mrad> at distance <distance_m> from target.")
+    if len(sys.argv) < 5:
+        print("Usage: plot_neutrino_at_angle.py <neutrino_csv> <angle_mrad> <distance_m> <det_radius_cm> [n_protons]")
+        print("\nPlaces a circular detector of radius <det_radius_cm> at off-axis")
+        print("angle <angle_mrad> at distance <distance_m> from target.")
+        print("Computes neutrino flux [nu/cm^2/proton] using azimuthal symmetry.")
         print("If n_protons is omitted, estimated from max(event_id)+1 in the CSV.")
         sys.exit(1)
 
     csv_file = sys.argv[1]
-    theta_max_mrad = float(sys.argv[2])
+    angle_mrad = float(sys.argv[2])
     distance_m = float(sys.argv[3])
+    det_radius_cm = float(sys.argv[4])
 
     if not os.path.isfile(csv_file):
         print(f"File not found: {csv_file}")
@@ -55,9 +103,9 @@ def main():
         print("No neutrinos in file.")
         sys.exit(1)
 
-    # n_protons: use CLI arg if given, else estimate from max event ID
-    if len(sys.argv) >= 5:
-        n_protons = int(sys.argv[4])
+    # n_protons
+    if len(sys.argv) >= 6:
+        n_protons = int(sys.argv[5])
         print(f"Loaded {len(df)} neutrinos, n_protons = {n_protons} (from CLI)")
     else:
         n_protons = df['event'].max() + 1
@@ -68,72 +116,122 @@ def main():
         pz_clamp = df['pz'].clip(-1.0, 1.0)
         df['theta_mrad'] = np.arccos(pz_clamp) * 1000.0
 
-    # ---- Selection: neutrinos within cone ----
-    theta_max_rad = theta_max_mrad / 1000.0
-    sel = df[df['theta_mrad'] <= theta_max_mrad]
-    n_sel = len(sel)
-
-    # ---- Flux calculation ----
-    # Area of disk at distance d with radius r = d * tan(theta_max)
+    # ---- Geometry ----
+    angle_rad = angle_mrad / 1000.0
     distance_cm = distance_m * 100.0
-    radius_cm = distance_cm * np.tan(theta_max_rad)
-    area_cm2 = np.pi * radius_cm**2
+    R_det_cm = distance_cm * np.tan(angle_rad)  # detector center distance from axis
+    det_area_cm2 = np.pi * det_radius_cm**2
 
-    total_flux = n_sel / (n_protons * area_cm2) if area_cm2 > 0 else 0.0
+    # ---- Compute landing radius for each forward neutrino ----
+    fwd = df[df['pz'] > 0].copy()
+    n_fwd = len(fwd)
 
-    print(f"\nAngle cut    : theta < {theta_max_mrad} mrad")
-    print(f"Distance     : {distance_m} m")
-    print(f"Cone radius  : {radius_cm/100:.3f} m = {radius_cm:.1f} cm")
-    print(f"Cone area    : {area_cm2:.2f} cm^2 = {area_cm2/1e4:.4f} m^2")
-    print(f"Selected     : {n_sel} / {len(df)} neutrinos")
-    print(f"Total flux   : {total_flux:.4e} nu/cm^2/proton")
+    if n_fwd == 0:
+        print("No forward-going neutrinos.")
+        sys.exit(1)
+
+    # Neutrino starts at (x0, y0, z0) in mm, travels in direction (px, py, pz)
+    # At detector plane z = distance_cm * 10 mm:
+    # t = (z_plane - z0) / pz, then x_hit = x0 + px*t, y_hit = y0 + py*t
+    # Work in cm:
+    x0_cm = fwd['x_mm'].values / 10.0
+    y0_cm = fwd['y_mm'].values / 10.0
+    z0_cm = fwd['z_mm'].values / 10.0
+    px = fwd['px'].values
+    py = fwd['py'].values
+    pz = fwd['pz'].values
+
+    t = (distance_cm - z0_cm) / pz
+    # Only keep neutrinos where detector plane is downstream of creation vertex
+    valid = t > 0
+    x_hit = x0_cm + px * t
+    y_hit = y0_cm + py * t
+    r_hit = np.sqrt(x_hit**2 + y_hit**2)
+
+    # Zero out invalid entries
+    r_hit[~valid] = np.inf
+
+    # ---- Azimuthal weights ----
+    weights = azimuthal_weight(r_hit, R_det_cm, det_radius_cm)
+    weights[~valid] = 0.0
+
+    # Store weights back into fwd dataframe
+    fwd = fwd.copy()
+    fwd['weight'] = weights
+
+    N_eff = weights.sum()
+    total_flux = N_eff / (n_protons * det_area_cm2) if det_area_cm2 > 0 else 0.0
+
+    # Angular range the detector covers
+    theta_min_det = np.degrees(np.arctan((R_det_cm - det_radius_cm) / distance_cm)) * 1000 / np.degrees(1)  # mrad
+    theta_max_det = np.degrees(np.arctan((R_det_cm + det_radius_cm) / distance_cm)) * 1000 / np.degrees(1)
+    # Simpler:
+    theta_min_det_mrad = np.arctan(max(0, R_det_cm - det_radius_cm) / distance_cm) * 1000
+    theta_max_det_mrad = np.arctan((R_det_cm + det_radius_cm) / distance_cm) * 1000
+
+    print(f"\nDetector setup:")
+    print(f"  Off-axis angle  : {angle_mrad} mrad ({np.degrees(angle_rad):.2f} deg)")
+    print(f"  Distance        : {distance_m} m")
+    print(f"  Det radius      : {det_radius_cm} cm")
+    print(f"  Det area        : {det_area_cm2:.2f} cm^2 = {det_area_cm2/1e4:.6f} m^2")
+    print(f"  Det center R    : {R_det_cm:.2f} cm = {R_det_cm/100:.4f} m from axis")
+    print(f"  Angular coverage: {theta_min_det_mrad:.1f} - {theta_max_det_mrad:.1f} mrad")
+    print(f"  Forward nu      : {n_fwd} / {len(df)}")
+    print(f"  Effective count  : {N_eff:.2f} (azimuthal-weighted)")
+    print(f"  FLUX            : {total_flux:.4e} nu/cm^2/proton")
 
     # ---- Flavors ----
     flavors = sorted(df['pdg'].unique(), key=lambda x: (-abs(x), x))
-    flavors_sel = sorted(sel['pdg'].unique(), key=lambda x: (-abs(x), x)) if n_sel > 0 else []
 
     print(f"\nFlux by flavor:")
     for flav in flavors:
-        n_f = (sel['pdg'] == flav).sum()
-        flux_f = n_f / (n_protons * area_cm2) if area_cm2 > 0 else 0.0
+        mask = fwd['pdg'] == flav
+        n_eff_f = fwd.loc[mask, 'weight'].sum()
+        flux_f = n_eff_f / (n_protons * det_area_cm2) if det_area_cm2 > 0 else 0.0
         label = NU_LABELS.get(flav, f'PDG {flav}')
-        print(f"  {label:>20s}: {n_f:6d}  flux = {flux_f:.4e} nu/cm^2/proton")
+        print(f"  {label:>20s}: N_eff = {n_eff_f:8.2f}  flux = {flux_f:.4e} nu/cm^2/proton")
 
     # ---- Plotting ----
     fig, axes = plt.subplots(2, 2, figsize=(14, 11))
     basename = os.path.splitext(os.path.basename(csv_file))[0]
     fig.suptitle(
-        f'Neutrino Flux within {theta_max_mrad} mrad at {distance_m} m\n'
+        f'Neutrino Flux: {det_radius_cm} cm det at {angle_mrad} mrad, {distance_m} m\n'
         f'{basename}',
         fontsize=13, y=0.98)
 
-    # ---- Top-left: Energy spectrum in flux units [nu/cm^2/MeV/proton] ----
+    # ---- Top-left: Energy spectrum in flux units ----
     ax = axes[0][0]
-    if n_sel > 0:
-        emax = sel['KE_MeV'].max() * 1.1
+    has_signal = N_eff > 0
+    if has_signal:
+        weighted_energies = fwd.loc[fwd['weight'] > 0, 'KE_MeV'].values
+        weighted_weights_all = fwd.loc[fwd['weight'] > 0, 'weight'].values
+        emax = weighted_energies.max() * 1.1 if len(weighted_energies) > 0 else 500
         ebins = np.linspace(0, max(emax, 50), 50)
         bin_width = ebins[1] - ebins[0]
-        flux_scale = 1.0 / (n_protons * area_cm2 * bin_width) if area_cm2 > 0 else 0
+        flux_norm = 1.0 / (n_protons * det_area_cm2 * bin_width) if det_area_cm2 > 0 else 0
 
-        for flav in flavors_sel:
-            mask = sel['pdg'] == flav
-            n_f = mask.sum()
+        for flav in flavors:
+            mask = (fwd['pdg'] == flav) & (fwd['weight'] > 0)
+            if mask.sum() == 0:
+                continue
+            energies = fwd.loc[mask, 'KE_MeV'].values
+            w = fwd.loc[mask, 'weight'].values * flux_norm
+            n_eff_f = fwd.loc[mask, 'weight'].sum()
             label = NU_LABELS.get(flav, f'PDG {flav}')
             color = NU_COLORS.get(flav, 'gray')
-            ax.hist(sel.loc[mask, 'KE_MeV'], bins=ebins, weights=np.full(n_f, flux_scale),
+            ax.hist(energies, bins=ebins, weights=w,
                     histtype='step', linewidth=2.0, color=color,
-                    label=f'{label} ({n_f})')
+                    label=f'{label} ({n_eff_f:.1f})')
         ax.legend(fontsize=9)
         ax.set_yscale('log')
-        ax.set_ylim(bottom=flux_scale * 0.3)
     else:
-        ax.text(0.5, 0.5, 'No neutrinos in cone', ha='center', va='center',
+        ax.text(0.5, 0.5, 'No neutrinos hit detector', ha='center', va='center',
                 transform=ax.transAxes, fontsize=12)
     ax.set_xlabel('Neutrino Energy [MeV]')
     ax.set_ylabel(r'$\nu$ / cm$^2$ / MeV / proton')
     ax.set_title('Energy Spectrum (flux units)')
 
-    # ---- Top-right: Angular distribution of ALL neutrinos, cone highlighted ----
+    # ---- Top-right: Angular distribution with detector range ----
     ax = axes[0][1]
     all_theta = df['theta_mrad'].values
     tmax = min(all_theta.max() * 1.05, 3200)
@@ -144,8 +242,13 @@ def main():
         color = NU_COLORS.get(flav, 'gray')
         ax.hist(all_theta[mask], bins=tbins, histtype='step', linewidth=1.5,
                 color=color, label=label)
-    ax.axvline(theta_max_mrad, color='red', linestyle='--', linewidth=2,
-               label=f'cut = {theta_max_mrad} mrad')
+    # Mark detector angular range
+    ax.axvline(angle_mrad, color='red', linestyle='-', linewidth=2,
+               label=f'det center = {angle_mrad} mrad')
+    ax.axvline(theta_min_det_mrad, color='red', linestyle='--', linewidth=1.5, alpha=0.6)
+    ax.axvline(theta_max_det_mrad, color='red', linestyle='--', linewidth=1.5, alpha=0.6)
+    ax.axvspan(theta_min_det_mrad, theta_max_det_mrad, alpha=0.15, color='red',
+               label=f'det range: {theta_min_det_mrad:.0f}-{theta_max_det_mrad:.0f} mrad')
     ax.set_xlabel(r'$\theta$ from beam axis [mrad]')
     ax.set_ylabel('Counts / bin')
     ax.set_title('Angular Distribution (all neutrinos)')
@@ -153,35 +256,36 @@ def main():
     ax.set_ylim(bottom=0.5)
     ax.legend(fontsize=8)
 
-    # ---- Bottom-left: Cumulative flux vs cone angle ----
+    # ---- Bottom-left: Flux vs detector center angle (fixed radius and distance) ----
     ax = axes[1][0]
-    angle_scan = np.linspace(1, min(tmax, 500), 200)
-    cum_flux_total = np.zeros_like(angle_scan)
-    for i, theta_cut in enumerate(angle_scan):
-        n_in = (all_theta <= theta_cut).sum()
-        r_cm = distance_cm * np.tan(theta_cut / 1000.0)
-        a_cm2 = np.pi * r_cm**2
-        cum_flux_total[i] = n_in / (n_protons * a_cm2) if a_cm2 > 0 else 0
+    angle_scan_mrad = np.linspace(0, min(tmax, 500), 200)
 
-    ax.plot(angle_scan, cum_flux_total, 'b-', linewidth=2, label='all flavors')
-
-    # Per flavor
+    # Precompute r_hit for all forward neutrinos (already have it)
+    scan_flux_total = np.zeros_like(angle_scan_mrad)
+    scan_flux_by_flav = {}
     for flav in flavors:
-        flav_theta = all_theta[df['pdg'] == flav]
-        cum_f = np.zeros_like(angle_scan)
-        for i, theta_cut in enumerate(angle_scan):
-            n_in = (flav_theta <= theta_cut).sum()
-            r_cm = distance_cm * np.tan(theta_cut / 1000.0)
-            a_cm2 = np.pi * r_cm**2
-            cum_f[i] = n_in / (n_protons * a_cm2) if a_cm2 > 0 else 0
+        scan_flux_by_flav[flav] = np.zeros_like(angle_scan_mrad)
+
+    for i, a_mrad in enumerate(angle_scan_mrad):
+        a_rad = a_mrad / 1000.0
+        R_scan = distance_cm * np.tan(a_rad)
+        w = azimuthal_weight(r_hit, R_scan, det_radius_cm)
+        w[~valid] = 0.0
+        scan_flux_total[i] = w.sum() / (n_protons * det_area_cm2) if det_area_cm2 > 0 else 0
+        for flav in flavors:
+            mask_f = (fwd['pdg'].values == flav)
+            scan_flux_by_flav[flav][i] = w[mask_f].sum() / (n_protons * det_area_cm2) if det_area_cm2 > 0 else 0
+
+    ax.plot(angle_scan_mrad, scan_flux_total, 'b-', linewidth=2, label='all flavors')
+    for flav in flavors:
         label = NU_LABELS.get(flav, f'PDG {flav}')
         color = NU_COLORS.get(flav, 'gray')
-        ax.plot(angle_scan, cum_f, color=color, linewidth=1.2, linestyle='--', label=label)
-
-    ax.axvline(theta_max_mrad, color='red', linestyle=':', linewidth=1.5)
-    ax.set_xlabel('Cone half-angle [mrad]')
+        ax.plot(angle_scan_mrad, scan_flux_by_flav[flav], color=color,
+                linewidth=1.2, linestyle='--', label=label)
+    ax.axvline(angle_mrad, color='red', linestyle=':', linewidth=1.5)
+    ax.set_xlabel('Detector center angle [mrad]')
     ax.set_ylabel(r'$\nu$ / cm$^2$ / proton')
-    ax.set_title(f'Cumulative Flux vs Cone Angle (at {distance_m} m)')
+    ax.set_title(f'Flux vs Off-Axis Angle (r={det_radius_cm} cm, d={distance_m} m)')
     ax.set_yscale('log')
     ax.legend(fontsize=8)
     ax.grid(True, alpha=0.3)
@@ -193,30 +297,39 @@ def main():
     lines.append(f'File: {os.path.basename(csv_file)}')
     lines.append(f'Protons on target : {n_protons}')
     lines.append(f'Total neutrinos   : {len(df)}')
+    lines.append(f'Forward neutrinos : {n_fwd}')
     lines.append(f'Rate              : {len(df)/n_protons:.4f} nu/proton')
     lines.append('')
-    lines.append(f'Angle cut         : theta < {theta_max_mrad} mrad')
-    lines.append(f'Distance          : {distance_m} m')
-    lines.append(f'Cone radius       : {radius_cm/100:.3f} m')
-    lines.append(f'Cone area         : {area_cm2:.2f} cm^2')
-    lines.append(f'Selected          : {n_sel} neutrinos')
+    lines.append(f'Detector setup:')
+    lines.append(f'  Off-axis angle  : {angle_mrad} mrad')
+    lines.append(f'  Distance        : {distance_m} m')
+    lines.append(f'  Det radius      : {det_radius_cm} cm')
+    lines.append(f'  Det area        : {det_area_cm2:.2f} cm^2')
+    lines.append(f'  Det center R    : {R_det_cm/100:.4f} m from axis')
+    lines.append(f'  Theta range     : {theta_min_det_mrad:.1f} - {theta_max_det_mrad:.1f} mrad')
     lines.append('')
-    lines.append(f'TOTAL FLUX        : {total_flux:.4e} nu/cm^2/proton')
+    lines.append(f'Effective count   : {N_eff:.2f}')
+    lines.append(f'FLUX              : {total_flux:.4e} nu/cm^2/proton')
     lines.append('')
     for flav in flavors:
-        n_f = (sel['pdg'] == flav).sum() if n_sel > 0 else 0
-        flux_f = n_f / (n_protons * area_cm2) if area_cm2 > 0 else 0.0
+        mask = fwd['pdg'] == flav
+        n_eff_f = fwd.loc[mask, 'weight'].sum()
+        flux_f = n_eff_f / (n_protons * det_area_cm2) if det_area_cm2 > 0 else 0.0
         label = NU_LABELS.get(flav, f'PDG {flav}')
-        mean_E = sel.loc[sel['pdg'] == flav, 'KE_MeV'].mean() if n_f > 0 else 0
-        lines.append(f'{label:>12s}: {n_f:5d}  {flux_f:.3e} nu/cm2/p  <E>={mean_E:.0f} MeV')
+        w_mask = mask & (fwd['weight'] > 0)
+        if w_mask.sum() > 0:
+            mean_E = np.average(fwd.loc[w_mask, 'KE_MeV'], weights=fwd.loc[w_mask, 'weight'])
+        else:
+            mean_E = 0
+        lines.append(f'{label:>12s}: {n_eff_f:7.2f}  {flux_f:.3e} nu/cm2/p  <E>={mean_E:.0f} MeV')
 
     text = '\n'.join(lines)
-    ax.text(0.05, 0.95, text, transform=ax.transAxes, fontsize=10,
+    ax.text(0.05, 0.95, text, transform=ax.transAxes, fontsize=9.5,
             verticalalignment='top', fontfamily='monospace')
     ax.set_title('Summary')
 
     plt.tight_layout(rect=[0, 0, 1, 0.93])
-    out_name = f'{basename}_angle{theta_max_mrad}mrad_d{distance_m}m.png'
+    out_name = f'{basename}_det{angle_mrad}mrad_d{distance_m}m_r{det_radius_cm}cm.png'
     fig.savefig(out_name, dpi=150, bbox_inches='tight')
     plt.close(fig)
     print(f"\nFigure saved: {out_name}")
